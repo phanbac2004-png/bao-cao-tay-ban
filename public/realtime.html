@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<base target="_top">
+<meta charset="UTF-8">
+<title>Báo Cáo Tẩy Bẩn — Real-time</title>
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
+<script>
+/* Thay google.script.run / google.script.url của Apps Script bằng gọi /api/rpc (bản Vercel).
+   Giao diện (JavaScript.html, Realtime.html) giữ nguyên, không cần sửa. */
+(function () {
+  var g = window.google = window.google || {};
+  var XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+  var PLAN_COLUMNS = ['Resource Name', 'JO No', 'Color Code', 'Cust Color Desc', 'Act Ex-FTY'];
+
+  function encode(v) {
+    if (Object.prototype.toString.call(v) === '[object Date]') return isNaN(v.getTime()) ? '' : { $d: v.toISOString() };
+    return v;
+  }
+  function loadXlsx() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = XLSX_URL;
+      s.onload = function () { resolve(window.XLSX); };
+      s.onerror = function () { reject(new Error('Không tải được thư viện đọc Excel — kiểm tra mạng.')); };
+      document.head.appendChild(s);
+    });
+  }
+  /** Form đồng bộ Plan: đọc sheet "Plan" ngay trên máy (file .xlsm có thể rất nặng), chỉ gửi các cột cần. */
+  function formToArg(form) {
+    var token = form.token ? form.token.value : '';
+    var file = form.plan_file && form.plan_file.files ? form.plan_file.files[0] : null;
+    if (!file) return Promise.resolve({ token: token, plan_file: { __plan: null } });
+    return loadXlsx().then(function (XLSX) {
+      return file.arrayBuffer().then(function (buf) {
+        var wb = XLSX.read(buf, { type: 'array', cellDates: true, sheets: ['Plan'] });
+        var ws = wb.Sheets['Plan'];
+        if (!ws) return { token: token, plan_file: { __plan: null } };
+        var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+        if (!aoa.length) return { token: token, plan_file: { __plan: [[]] } };
+        var header = aoa[0].map(function (h) { return String(h).trim(); });
+        var idx = [];
+        header.forEach(function (h, i) { if (PLAN_COLUMNS.indexOf(h) > -1) idx.push(i); });
+        var rows = aoa.map(function (r, n) {
+          return idx.map(function (i) { return n === 0 ? header[i] : encode(r[i] === undefined ? '' : r[i]); });
+        });
+        return { token: token, plan_file: { __plan: rows } };
+      });
+    });
+  }
+  function rpc(fn, args) {
+    return Promise.all(args.map(function (a) {
+      return (a && a.tagName === 'FORM') ? formToArg(a) : a;
+    })).then(function (realArgs) {
+      return fetch('/api/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fn: fn, args: realArgs })
+      });
+    }).then(function (r) {
+      return r.json().catch(function () { throw new Error('Máy chủ lỗi (' + r.status + ')'); });
+    }).then(function (d) {
+      if (d && d.error) throw new Error(d.error);
+      return d ? d.r : undefined;
+    }, function (e) {
+      throw new Error(e && /fetch|network/i.test(e.message) ? 'Mất kết nối mạng — thử lại.' : (e && e.message) || String(e));
+    });
+  }
+  function makeRunner(ok, fail) {
+    return new Proxy({}, {
+      get: function (_, name) {
+        if (name === 'withSuccessHandler') return function (f) { return makeRunner(f, fail); };
+        if (name === 'withFailureHandler') return function (f) { return makeRunner(ok, f); };
+        if (name === 'withUserObject') return function () { return makeRunner(ok, fail); };
+        if (typeof name !== 'string') return undefined;
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          rpc(name, args).then(function (res) { if (ok) ok(res); }, function (err) { if (fail) fail(err); else console.error(err); });
+        };
+      }
+    });
+  }
+  var params = {};
+  new URLSearchParams(window.location.search).forEach(function (v, k) { params[k] = v; });
+  g.script = {
+    get run() { return makeRunner(null, null); },
+    url: { getLocation: function (cb) { cb({ parameter: params, parameters: {}, hash: (window.location.hash || '').slice(1) }); } },
+    host: { close: function () {}, setHeight: function () {}, setWidth: function () {} }
+  };
+})();
+
+</script>
+<style>
+:root{
+  --bg:#081a3d; --panel:#0f2657; --panel2:#132e68; --line:rgba(120,160,255,.14);
+  --text:#e8f0ff; --muted:#8aa3cc;
+  --cyan:#3cc4d8; --blue:#5b9dff; --amber:#ffc24b; --green:#2ed3a0; --pink:#f06a7a; --violet:#8b7cf6;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%}
+body{font-family:'Be Vietnam Pro',system-ui,sans-serif;background:var(--bg);color:var(--text);
+  font-variant-numeric:tabular-nums;padding:16px 20px 24px;overflow-x:hidden;position:relative}
+body::before{content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(40% 35% at 20% 20%,rgba(60,196,216,.16),transparent 70%),
+    radial-gradient(35% 30% at 80% 30%,rgba(139,124,246,.18),transparent 70%),
+    radial-gradient(40% 35% at 60% 85%,rgba(240,106,122,.10),transparent 70%);
+  animation:drift 28s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(4%,-3%) rotate(6deg)}}
+
+/* Header */
+header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;margin-bottom:16px;gap:12px}
+.clock{font-size:20px;font-weight:700}
+.clock small{display:block;font-size:12px;color:var(--muted);font-weight:500}
+h1{font-size:26px;font-weight:800;letter-spacing:.5px;text-align:center;
+  background:linear-gradient(90deg,#fff 0%,#9fe8f2 40%,#fff 60%,#c9c0ff 100%);background-size:200% auto;
+  -webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 6s linear infinite}
+@keyframes shine{to{background-position:200% center}}
+.live{justify-self:end;display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+.live b{color:var(--green);font-weight:600}
+.ring{width:30px;height:30px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:3}
+.ring .bg{stroke:rgba(255,255,255,.1)}
+.ring .fg{stroke:var(--green);stroke-linecap:round;stroke-dasharray:88;stroke-dashoffset:0}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(46,211,160,.7);animation:ping 1.8s infinite}
+@keyframes ping{70%{box-shadow:0 0 0 10px rgba(46,211,160,0)}100%{box-shadow:0 0 0 0 rgba(46,211,160,0)}}
+
+/* KPI */
+.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-bottom:14px}
+.s-ex{background:rgba(139,124,246,.2);color:#c3b8ff}
+.kpi{--c:var(--cyan);position:relative;overflow:hidden;border-radius:16px;padding:16px 18px 12px;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--c) 16%,var(--panel)),var(--panel) 60%);
+  border:1px solid color-mix(in srgb,var(--c) 40%,transparent);
+  transition:box-shadow .4s,transform .4s}
+.kpi::after{content:"";position:absolute;top:0;left:-60%;width:40%;height:100%;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.10),transparent);transform:skewX(-20deg);opacity:0}
+.kpi.bump{box-shadow:0 0 0 2px var(--c),0 0 30px -4px var(--c);transform:translateY(-2px)}
+.kpi.bump::after{animation:sweep 1s ease}
+@keyframes sweep{0%{left:-60%;opacity:1}100%{left:130%;opacity:0}}
+.kpi-top{display:flex;justify-content:space-between;align-items:flex-start}
+.kpi .lbl{font-size:13px;color:var(--muted);font-weight:600}
+.kpi .num{font-size:44px;font-weight:800;line-height:1.05;margin-top:4px;color:#fff}
+.kpi .ico{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:19px;
+  background:color-mix(in srgb,var(--c) 25%,transparent);color:var(--c)}
+.kpi .delta{font-size:12.5px;font-weight:600;margin-top:2px}
+.up{color:var(--pink)} .down{color:var(--green)} .flat{color:var(--muted)}
+.kpi.good .up{color:var(--green)} .kpi.good .down{color:var(--pink)}
+.spark{width:100%;height:36px;margin-top:6px;display:block}
+.kpi.alert{animation:alertGlow 1.6s ease-in-out infinite}
+@keyframes alertGlow{50%{box-shadow:0 0 26px -2px var(--pink)}}
+
+/* Grid */
+.grid{display:grid;grid-template-columns:320px 1fr 1fr;gap:14px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:1fr 360px;gap:14px;margin-bottom:14px}
+.panel{background:rgba(15,38,87,.82);border:1px solid var(--line);border-radius:16px;padding:16px 18px;min-width:0;backdrop-filter:blur(8px)}
+.panel h2{font-size:15px;font-weight:700;margin-bottom:4px}
+.panel .desc{font-size:12px;color:var(--muted);margin-bottom:8px}
+.chart{width:100%;height:300px}
+.side{display:flex;flex-direction:column;gap:14px}
+
+/* Insights */
+.ins{padding:10px 0;border-bottom:1px dashed var(--line)}
+.ins:last-child{border-bottom:0}
+.ins .t{font-size:12px;font-weight:700;color:var(--amber);margin-bottom:3px}
+.ins p{font-size:13.5px;line-height:1.5;color:#c9d7f2}
+.ins p b{color:var(--amber)}
+
+/* Feed */
+.feed{list-style:none;display:flex;flex-direction:column;gap:8px;max-height:230px;overflow:hidden}
+.feed li{display:flex;gap:10px;align-items:flex-start;font-size:12.5px;line-height:1.4;
+  padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.03);border-left:3px solid var(--c,var(--cyan))}
+.feed li.in{animation:slideIn .6s cubic-bezier(.2,.8,.2,1)}
+@keyframes slideIn{from{opacity:0;transform:translateY(-14px)}}
+.feed time{color:var(--muted);font-size:11px;white-space:nowrap;padding-top:1px}
+
+/* Table */
+.tbl{overflow:auto;max-height:420px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+thead th{position:sticky;top:0;background:var(--panel2);color:var(--muted);font-size:11.5px;font-weight:600;
+  text-align:left;padding:10px;white-space:nowrap;z-index:1}
+tbody td{padding:10px;border-bottom:1px solid var(--line);white-space:nowrap}
+tbody tr{transition:background .3s}
+tbody tr:hover{background:rgba(255,255,255,.04)}
+tbody tr.new{animation:newRow 2.5s ease}
+@keyframes newRow{0%{background:rgba(60,196,216,.35)}100%{background:transparent}}
+tr.urg td:first-child{box-shadow:inset 3px 0 0 var(--pink)}
+tr.man-urg td:first-child{box-shadow:inset 3px 0 0 var(--violet)}
+.workers{font-size:11.5px;color:var(--muted);margin-top:4px;white-space:normal;max-width:180px}
+tr.man-urg{background:rgba(240,106,122,.18)}
+tr.man-urg.blink{animation:manUrgBlink 1.2s ease-in-out infinite}
+@keyframes manUrgBlink{0%,100%{background:rgba(240,106,122,.10)}50%{background:rgba(240,106,122,.32)}}
+.chip{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600}
+.c-urg{background:rgba(240,106,122,.18);color:#ff9aa6}
+.c-manurg{background:rgba(139,124,246,.2);color:#c3b8ff;margin-left:6px}
+.urg-info{font-size:12px;font-weight:600;color:#fb7185;margin-top:3px;white-space:normal;max-width:260px;line-height:1.3}
+.c-nor{background:rgba(255,255,255,.06);color:#b8c7e6}
+.s-pending{background:rgba(60,196,216,.16);color:var(--cyan)}
+.s-received{background:rgba(91,157,255,.18);color:#9cc2ff}
+.s-washing{background:rgba(255,194,75,.16);color:var(--amber)}
+.s-washing::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);margin-right:6px;vertical-align:middle;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+.wait{font-weight:700}
+.w-ok{color:#b8c7e6} .w-warn{color:var(--amber)} .w-bad{color:var(--pink)}
+.bar-wait{height:4px;border-radius:2px;background:rgba(255,255,255,.08);margin-top:4px;overflow:hidden;width:90px}
+.bar-wait i{display:block;height:100%;border-radius:2px;transition:width .8s}
+.empty{text-align:center;color:var(--muted);padding:40px}
+
+@media (max-width:1280px){.grid{grid-template-columns:1fr 1fr}.grid .side{grid-column:1/-1;flex-direction:row}.grid .side>*{flex:1}}
+@media (max-width:900px){.kpis{grid-template-columns:1fr 1fr}.grid,.grid2{grid-template-columns:1fr}.grid .side{flex-direction:column}
+  header{grid-template-columns:1fr}h1{font-size:20px;text-align:left}.live{justify-self:start}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="clock"><span id="clock">--:--:--</span><small id="date"></small></div>
+  <h1 id="pageTitle">TẨY BẨN &amp; MENDING · THEO DÕI REAL-TIME</h1>
+  <div class="live">
+    <span class="dot"></span>
+    <span><b>Trực tiếp</b> · <span id="ago">đang tải…</span></span>
+    <svg class="ring" viewBox="0 0 32 32"><circle class="bg" cx="16" cy="16" r="14"/><circle class="fg" id="ringFg" cx="16" cy="16" r="14"/></svg>
+  </div>
+</header>
+
+<section class="kpis">
+  <div class="kpi" id="card-pending" style="--c:var(--cyan)">
+    <div class="kpi-top"><div><div class="lbl">Chờ xác nhận</div><div class="num" id="n-pending">0</div></div><div class="ico">⏳</div></div>
+    <div class="delta" id="d-pending"></div><svg class="spark" id="s-pending" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="kpi" id="card-received" style="--c:var(--blue)">
+    <div class="kpi-top"><div><div class="lbl">Đã nhận</div><div class="num" id="n-received">0</div></div><div class="ico">📦</div></div>
+    <div class="delta" id="d-received"></div><svg class="spark" id="s-received" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="kpi" id="card-washing" style="--c:var(--amber)">
+    <div class="kpi-top"><div><div class="lbl" id="lbl-washing">Đang xử lý</div><div class="num" id="n-washing">0</div></div><div class="ico">🧼</div></div>
+    <div class="delta" id="d-washing"></div><svg class="spark" id="s-washing" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="kpi good" id="card-done" style="--c:var(--green)">
+    <div class="kpi-top"><div><div class="lbl">Hoàn thành hôm nay</div><div class="num" id="n-done">0</div></div><div class="ico">✔</div></div>
+    <div class="delta" id="d-done"></div><svg class="spark" id="s-done" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="kpi" id="card-late" style="--c:var(--pink)">
+    <div class="kpi-top"><div><div class="lbl">Đơn gấp / trễ</div><div class="num" id="n-late">0</div></div><div class="ico">⚡</div></div>
+    <div class="delta" id="d-late"></div><svg class="spark" id="s-late" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="kpi" id="card-ex" style="--c:var(--violet)">
+    <div class="kpi-top"><div><div class="lbl">Trả về</div><div class="num" id="n-ex">0</div></div><div class="ico">↩</div></div>
+    <div class="delta" id="d-ex"></div>
+  </div>
+</section>
+
+<section class="grid">
+  <div class="side">
+    <div class="panel"><h2>Nhận định nhanh</h2><div id="insights"></div></div>
+    <div class="panel"><h2>Hoạt động gần đây</h2><p class="desc">Cập nhật theo thời gian thực</p><ul class="feed" id="feed"></ul></div>
+  </div>
+  <div class="panel">
+    <h2>Yêu cầu đang mở theo chuyền</h2><p class="desc">Top 8 chuyền, chia theo trạng thái</p>
+    <div class="chart" id="chLine" style="height:420px"></div>
+  </div>
+  <div class="panel">
+    <h2>Tỷ lệ theo trạng thái</h2><p class="desc">Toàn bộ yêu cầu trong ngày</p>
+    <div class="chart" id="chDonut" style="height:420px"></div>
+  </div>
+</section>
+
+<section class="grid2">
+  <div class="panel">
+    <h2>Hàng đợi ưu tiên</h2><p class="desc">Đơn gấp lên trước, sau đó theo thứ tự tạo (FIFO)</p>
+    <div class="tbl"><table>
+      <thead><tr><th>#</th><th>Mã yêu cầu</th><th>Chuyền</th><th>Mã JO · Màu</th><th>SL</th><th>Loại lỗi</th><th>Trạng thái</th><th>Hạn xuất</th><th>Thời gian chờ</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </div>
+  <div class="panel">
+    <h2>Leadtime trung bình hôm nay</h2><p class="desc" id="ltDesc">So với mục tiêu</p>
+    <div class="chart" id="chGauge" style="height:360px"></div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>Xu hướng 7 ngày</h2><p class="desc">Số yêu cầu mới (gấp / thường) và số đơn hoàn thành</p>
+  <div class="chart" id="chTrend" style="height:280px"></div>
+</section>
+
+<script>
+/* ===================== CẤU HÌNH ===================== */
+const REFRESH_SEC = 6*3600;      // chu kỳ lấy dữ liệu: 6 tiếng/lần (giảm lượt gọi Vercel)
+const BACKEND_FN  = 'getRealtimeData';
+const C = {cyan:'#3cc4d8',blue:'#5b9dff',amber:'#ffc24b',green:'#2ed3a0',pink:'#f06a7a',violet:'#8b7cf6',muted:'#8aa3cc',line:'rgba(120,160,255,.14)',text:'#e8f0ff'};
+/* Bộ phận hiển thị: thêm ?dept=tay_ban hoặc ?dept=mending vào link để TV mỗi phòng chỉ hiện
+   bộ phận mình; không có thì hiện cả hai. */
+let DEPT='';
+const DEPT_TITLE={'':'TẨY BẨN & MENDING',tay_ban:'TẨY BẨN',mending:'MENDING'};
+const PROC_LABEL={'':'Đang xử lý',tay_ban:'Đang tẩy',mending:'Đang sửa'};
+
+/* ===================== DỮ LIỆU MẪU ===================== */
+const DEFECTS=['Bẩn dầu máy','Vết phấn','Ố vàng','Vết bút','Bụi xơ'];
+const LINES=[3,5,8,11,12,15,18,22,25,30,35];
+let seq=1460;
+function mk(i,minsAgo,urgent,status){
+  const t=new Date(Date.now()-minsAgo*60000);
+  return {id:'REQ-'+(seq++),created:t.toISOString(),line:'Line '+LINES[i%LINES.length],
+    jo:'26M0'+(4800+i*37),color:['White','Navy','Sky blue','Denim','Black'][i%5],
+    qty:2+(i*7)%18,defect:DEFECTS[i%DEFECTS.length],urgent,status};
+}
+function demoData(){
+  const q=[];for(let i=0;i<15;i++)q.push(mk(i,20+i*23,i%6===0,i===3?'washing':'pending'));
+  return {
+    kpi:{pending:14,washing:1,done:0,late:0},
+    yesterday:{pending:0,washing:0,done:9,late:1},
+    queue:q,
+    trend:[{d:'17/09',u:2,n:9,done:10},{d:'18/09',u:1,n:12,done:12},{d:'19/09',u:3,n:8,done:11},{d:'20/09',u:0,n:4,done:5},
+           {d:'21/09',u:2,n:10,done:9},{d:'22/09',u:1,n:8,done:9},{d:'H.nay',u:2,n:13,done:0}],
+    leadtime:{avgMin:0,targetMin:120},
+    events:[{t:Date.now()-60000,text:'Line 11 tạo yêu cầu mới (Bẩn dầu máy)',type:'new'},
+            {t:Date.now()-300000,text:'REQ-1463 bắt đầu tẩy',type:'wash'}]
+  };
+}
+/* Mô phỏng thay đổi để xem hiệu ứng khi chưa nối backend */
+function simulate(d){
+  const r=Math.random();
+  const now=Date.now();
+  if(r<.4){const n=mk(Math.floor(Math.random()*40),0,Math.random()<.25,'pending');d.queue.push(n);d.kpi.pending++;
+    d.trend[6][n.urgent?'u':'n']++;if(n.urgent)d.kpi.late++;d.events.unshift({t:now,text:`${n.line} tạo yêu cầu mới (${n.defect})`,type:n.urgent?'urgent':'new'});}
+  else if(r<.7){const p=d.queue.find(x=>x.status==='pending');if(p){p.status='washing';d.kpi.pending--;d.kpi.washing++;
+    d.events.unshift({t:now,text:`${p.id} (${p.line}) bắt đầu tẩy`,type:'wash'});}}
+  else{const w=d.queue.find(x=>x.status==='washing');if(w){d.queue=d.queue.filter(x=>x!==w);d.kpi.washing--;d.kpi.done++;d.trend[6].done++;
+    if(w.urgent)d.kpi.late=Math.max(0,d.kpi.late-1);
+    const m=(now-new Date(w.created))/60000;d.leadtime.avgMin=d.leadtime.avgMin?Math.round((d.leadtime.avgMin*(d.kpi.done-1)+m)/d.kpi.done):Math.round(m);
+    d.events.unshift({t:now,text:`${w.id} (${w.line}) đã hoàn thành`,type:'done'});}}
+  d.events=d.events.slice(0,12);
+  return d;
+}
+
+/* ===================== TIỆN ÍCH ===================== */
+const $=id=>document.getElementById(id);
+const pad=n=>String(n).padStart(2,'0');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtMin=m=>{m=Math.max(0,Math.round(m||0));const h=Math.floor(m/60);return h?`${h}h ${pad(m%60)}p`:`${m}p`;};
+const minsSince=iso=>(Date.now()-new Date(iso).getTime())/60000;
+
+function countUp(el,to){
+  const from=+el.dataset.v||0; el.dataset.v=to;
+  if(from===to){el.textContent=to;return false;}
+  const t0=performance.now(),dur=900;
+  (function step(t){const k=Math.min(1,(t-t0)/dur),e=1-Math.pow(1-k,3);
+    el.textContent=Math.round(from+(to-from)*e);if(k<1)requestAnimationFrame(step);})(t0);
+  return true;
+}
+function bump(card){card.classList.remove('bump');void card.offsetWidth;card.classList.add('bump');setTimeout(()=>card.classList.remove('bump'),1400);}
+function spark(svg,vals,color){
+  const w=200,h=36,max=Math.max(1,...vals),step=w/(vals.length-1||1);
+  const pts=vals.map((v,i)=>[i*step,h-4-(v/max)*(h-8)]);
+  const line=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+  const gid='g'+svg.id;
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  svg.innerHTML=`<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line} L${w} ${h} L0 ${h}Z" fill="url(#${gid})"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="3" fill="${color}"/>`;
+}
+function delta(el,now,prev){
+  const d=now-(prev??now);
+  el.className='delta '+(d>0?'up':d<0?'down':'flat');
+  el.textContent=d>0?`▲ ${d} so với hôm qua`:d<0?`▼ ${-d} so với hôm qua`:'Không đổi so với hôm qua';
+}
+
+/* ===================== BIỂU ĐỒ ===================== */
+const charts={};
+const axisStyle={axisLine:{lineStyle:{color:C.line}},axisLabel:{color:C.muted,fontFamily:'Be Vietnam Pro'},splitLine:{lineStyle:{color:C.line}}};
+function initCharts(){
+  if(!window.echarts){['chLine','chDonut','chGauge','chTrend'].forEach(id=>$(id).innerHTML='<div class="empty">Không tải được thư viện biểu đồ. Kiểm tra kết nối mạng.</div>');return;}
+  ['chLine','chDonut','chGauge','chTrend'].forEach(id=>charts[id]=echarts.init($(id),null,{renderer:'canvas'}));
+  const base={textStyle:{fontFamily:'Be Vietnam Pro',color:C.text},animationDuration:1000,animationDurationUpdate:800,animationEasingUpdate:'cubicOut'};
+
+  charts.chLine.setOption({...base,grid:{left:70,right:40,top:30,bottom:20},
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},backgroundColor:'#0f2657',borderColor:C.line,textStyle:{color:C.text}},
+    legend:{top:0,right:0,textStyle:{color:C.muted},itemWidth:12,itemHeight:8},
+    xAxis:{type:'value',minInterval:1,...axisStyle},
+    yAxis:{type:'category',inverse:true,data:[],...axisStyle,axisTick:{show:false},axisLabel:{color:C.text,fontWeight:600}},
+    series:[
+      {name:'Chờ xác nhận',type:'bar',stack:'s',barWidth:18,itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'#2a8fb0'},{offset:1,color:C.cyan}])},data:[]},
+      {name:'Đang xử lý',type:'bar',stack:'s',itemStyle:{color:C.amber,borderRadius:[0,6,6,0]},data:[],
+       label:{show:true,position:'right',color:C.text,fontWeight:700,formatter:p=>charts._lineTotals?.[p.dataIndex]??''}}
+    ]});
+
+  charts.chDonut.setOption({...base,
+    tooltip:{trigger:'item',formatter:'{b}: {c} ({d}%)',backgroundColor:'#0f2657',borderColor:C.line,textStyle:{color:C.text}},
+    legend:{bottom:0,textStyle:{color:C.muted},itemWidth:10,itemHeight:10,icon:'circle'},
+    title:{text:'0',subtext:'yêu cầu',left:'center',top:'38%',textStyle:{fontSize:38,fontWeight:800,color:'#fff'},subtextStyle:{color:C.muted,fontSize:13}},
+    series:[{type:'pie',radius:['52%','72%'],center:['50%','46%'],padAngle:2,
+      itemStyle:{borderRadius:8,borderColor:'#0f2657',borderWidth:3},
+      label:{show:false},emphasis:{scale:true,scaleSize:8},data:[]}]});
+
+  charts.chGauge.setOption({...base,series:[{type:'gauge',startAngle:210,endAngle:-30,min:0,max:240,splitNumber:4,radius:'92%',center:['50%','55%'],
+    progress:{show:true,width:16,roundCap:true,itemStyle:{color:C.green}},
+    axisLine:{roundCap:true,lineStyle:{width:16,color:[[1,'rgba(255,255,255,.08)']]}},
+    pointer:{show:true,length:'55%',width:5,itemStyle:{color:'#fff'}},anchor:{show:true,size:12,itemStyle:{color:'#fff'}},
+    axisTick:{show:false},splitLine:{length:8,lineStyle:{color:C.line,width:2}},
+    axisLabel:{color:C.muted,distance:24,formatter:v=>v?Math.round(v/60)+'h':'0'},
+    title:{offsetCenter:[0,'72%'],color:C.muted,fontSize:13},
+    detail:{offsetCenter:[0,'40%'],fontSize:30,fontWeight:800,color:'#fff',formatter:v=>fmtMin(v)},
+    data:[{value:0,name:'Mục tiêu 2h'}]}]});
+
+  charts.chTrend.setOption({...base,grid:{left:40,right:20,top:40,bottom:30},
+    tooltip:{trigger:'axis',backgroundColor:'#0f2657',borderColor:C.line,textStyle:{color:C.text}},
+    legend:{top:0,textStyle:{color:C.muted},itemWidth:12,itemHeight:8},
+    xAxis:{type:'category',data:[],...axisStyle,axisTick:{show:false}},
+    yAxis:{type:'value',minInterval:1,...axisStyle},
+    series:[
+      {name:'Thường',type:'bar',stack:'r',barWidth:26,itemStyle:{color:C.cyan},data:[]},
+      {name:'Gấp',type:'bar',stack:'r',itemStyle:{color:C.pink,borderRadius:[6,6,0,0]},data:[]},
+      {name:'Hoàn thành',type:'line',smooth:true,symbolSize:8,lineStyle:{width:3,color:C.green},itemStyle:{color:C.green},
+       areaStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(46,211,160,.30)'},{offset:1,color:'rgba(46,211,160,0)'}])},data:[]}
+    ]});
+  window.addEventListener('resize',()=>Object.values(charts).forEach(c=>c.resize&&c.resize()));
+}
+
+/* ===================== RENDER ===================== */
+let seenIds=new Set(), firstRender=true, seenEvents=new Set();
+function render(d){
+  const k=d.kpi, y=d.yesterday||{}, tr=d.trend||[];
+  // KPI
+  [['pending',tr.map(x=>x.u+x.n),C.cyan],['received',tr.map(x=>x.u+x.n),C.blue],['washing',tr.map(x=>x.u+x.n),C.amber],['done',tr.map(x=>x.done),C.green],['late',tr.map(x=>x.u),C.pink]]
+    .forEach(([key,sp,col])=>{
+      const changed=countUp($('n-'+key),k[key]||0);
+      if(changed&&!firstRender)bump($('card-'+key));
+      delta($('d-'+key),k[key]||0,y[key]);
+      spark($('s-'+key),sp.length?sp:[0,0],col);
+    });
+  $('card-late').classList.toggle('alert',(k.late||0)>0);
+  if(countUp($('n-ex'),k.ex||0)&&!firstRender)bump($('card-ex'));
+  $('d-ex').textContent=(k.ex||0)>0?'Phần trả về đang chờ EX':'Không có đơn chờ duyệt';
+
+  // Theo chuyền
+  const open=d.queue||[];
+  const by={};open.forEach(r=>{by[r.line]=by[r.line]||{p:0,w:0};by[r.line][r.status==='washing'?'w':'p']++;});
+  const lines=Object.entries(by).sort((a,b)=>(b[1].p+b[1].w)-(a[1].p+a[1].w)||a[0].localeCompare(b[0],'vi',{numeric:true})).slice(0,8);
+  if(charts.chLine){
+    charts._lineTotals=lines.map(([,v])=>v.p+v.w);
+    charts.chLine.setOption({yAxis:{data:lines.map(x=>x[0])},series:[{data:lines.map(x=>x[1].p)},{data:lines.map(x=>x[1].w)}]});
+  }
+
+  // Donut
+  const total=(k.pending||0)+(k.received||0)+(k.washing||0)+(k.done||0);
+  if(charts.chDonut) charts.chDonut.setOption({title:{text:String(total)},series:[{data:[
+    {name:'Chờ xác nhận',value:k.pending||0,itemStyle:{color:C.cyan}},
+    {name:'Đã nhận',value:k.received||0,itemStyle:{color:C.blue}},
+    {name:PROC_LABEL[DEPT],value:k.washing||0,itemStyle:{color:C.amber}},
+    {name:'Hoàn thành',value:k.done||0,itemStyle:{color:C.green}},
+    {name:'Gấp / trễ',value:k.late||0,itemStyle:{color:C.pink}},
+    {name:'Trả về',value:k.ex||0,itemStyle:{color:C.violet}}]}]});
+
+  // Gauge
+  const lt=d.leadtime||{},target=lt.targetMin||120,avg=lt.avgMin||0;
+  const gcol=!avg?C.muted:avg<=target?C.green:avg<=target*1.5?C.amber:C.pink;
+  if(charts.chGauge) charts.chGauge.setOption({series:[{max:Math.max(target*2,Math.ceil(avg/60)*60),progress:{itemStyle:{color:gcol}},
+    data:[{value:avg,name:`Mục tiêu ${fmtMin(target)}`}]}]});
+  $('ltDesc').textContent=!avg?'Chưa có đơn hoàn thành hôm nay':avg<=target?'Đang đạt mục tiêu':'Đang vượt mục tiêu, cần đẩy nhanh';
+
+  // Trend
+  if(charts.chTrend) charts.chTrend.setOption({xAxis:{data:tr.map(x=>x.d)},series:[{data:tr.map(x=>x.n)},{data:tr.map(x=>x.u)},{data:tr.map(x=>x.done)}]});
+
+  // Bảng
+  const tier=r=>r.manualUrgent?0:(r.urgent?1:2);
+  const q=[...open].sort((a,b)=>(tier(a)-tier(b))||(new Date(a.created)-new Date(b.created)));
+  // Chỉ vẽ 200 đơn ưu tiên nhất: vẽ cả ~9.000 đơn mở làm TV đơ hàng chục giây mỗi lần làm mới.
+  const shown=q.slice(0,200);
+  const moreNote=q.length>shown.length?`<tr><td colspan="9" class="empty">Đang hiện ${shown.length} / ${q.length} đơn ưu tiên nhất (khẩn → trễ lâu nhất → mới).</td></tr>`:'';
+  $('rows').innerHTML=q.length?shown.map((r,i)=>{
+    const m=minsSince(r.created),cls=m>240?'w-bad':m>120?'w-warn':'w-ok',col=m>240?C.pink:m>120?C.amber:C.cyan;
+    const isNew=!firstRender&&!seenIds.has(r.id);
+    const manChip=((r.manualUrgent&&!r.urgent)?`<span class="chip c-manurg">Khẩn${r.urgentShip?' · '+esc(r.urgentShip):''}</span>`:'')+
+      (r.manualUrgent&&r.urgentInfo?`<div class="urg-info">🔥 ${esc(r.urgentInfo)}</div>`:'');
+    return `<tr class="${r.urgent?'urg':''} ${r.manualUrgent?'man-urg':''} ${r.manualUrgent&&i<30?'blink':''} ${isNew?'new':''}">
+      <td>${i+1}</td><td><b>${esc(r.id)}</b>${manChip}</td><td style="color:${C.cyan};font-weight:600">${esc(r.line)}</td>
+      <td>${esc(r.jo)} <span style="color:${C.muted}">· ${esc(r.color)}</span></td><td>${esc(r.qty)}</td><td>${esc(r.defect)}</td>
+      <td><span class="chip ${r.status==='washing'?'s-washing':(r.status==='ex'?'s-ex':(r.status==='received'?'s-received':'s-pending'))}">${esc(r.statusLabel||(r.status==='washing'?'Đang tẩy':'Chờ xác nhận'))}</span>${r.workers?`<div class="workers">${esc(r.workers)}</div>`:''}</td>
+      <td${r.deadlinePassed?` style="color:${C.pink};font-weight:600"`:''}>${esc(r.deadline||'—')}</td>
+      <td><span class="wait ${cls}">${fmtMin(m)}</span><div class="bar-wait"><i style="width:${Math.min(100,m/240*100)}%;background:${col}"></i></div></td></tr>`;
+  }).join('')+moreNote:'<tr><td colspan="9" class="empty">Không có yêu cầu nào đang chờ. Hàng đợi đã trống.</td></tr>';
+  seenIds=new Set(open.map(r=>r.id));
+
+  // Nhận định
+  const top=lines[0];
+  const dc={};open.forEach(r=>dc[r.defect]=(dc[r.defect]||0)+1);
+  const topD=Object.entries(dc).sort((a,b)=>b[1]-a[1])[0];
+  const oldest=[...q].sort((a,b)=>new Date(a.created)-new Date(b.created))[0];
+  $('insights').innerHTML=`
+    <div class="ins"><div class="t">Chuyền cần chú ý</div><p>${top?`<b>${esc(top[0])}</b> đang có ${top[1].p+top[1].w} yêu cầu mở, nhiều nhất hiện tại.`:'Không có chuyền nào đang chờ.'}</p></div>
+    <div class="ins"><div class="t">Loại lỗi phổ biến</div><p>${topD?`<b>${esc(topD[0])}</b> chiếm ${topD[1]} / ${open.length} yêu cầu trong hàng đợi.`:'Chưa có dữ liệu.'}</p></div>
+    <div class="ins"><div class="t">Chờ lâu nhất</div><p>${oldest?`<b>${esc(oldest.id)}</b> (${esc(oldest.line)}) đã chờ ${fmtMin(minsSince(oldest.created))}.`:'Không có đơn chờ.'}</p></div>`;
+
+  // Feed
+  const icon={new:['＋',C.cyan],received:['📦',C.blue],rejected:['✕',C.pink],wash:['◐',C.amber],done:['✓',C.green],urgent:['⚡',C.pink],ex:['↩',C.violet]};
+  $('feed').innerHTML=(d.events||[]).slice(0,8).map(e=>{
+    const key=e.t+e.text,isNew=!firstRender&&!seenEvents.has(key),[ic,col]=icon[e.type]||icon.new,t=new Date(e.t);
+    return `<li class="${isNew?'in':''}" style="--c:${col}"><span style="color:${col};font-weight:800">${ic}</span>
+      <span style="flex:1">${esc(e.text)}</span><time>${pad(t.getHours())}:${pad(t.getMinutes())}</time></li>`;
+  }).join('')||'<li>Chưa có hoạt động nào hôm nay.</li>';
+  seenEvents=new Set((d.events||[]).map(e=>e.t+e.text));
+
+  firstRender=false; lastUpdate=Date.now();
+}
+
+/* ===================== VÒNG LẶP REAL-TIME ===================== */
+let lastUpdate=0, state=null;
+const useDemo=!(window.google&&google.script&&google.script.run);
+// Gửi kèm phiên bản dữ liệu đang có: máy chủ trả "unchanged" nếu chưa ai thay đổi gì
+// (khỏi tải lại cả bảng). Cứ 2 phút vẫn tải đầy đủ 1 lần cho các số tính theo giờ.
+let lastVer='', lastFullAt=0;
+const FULL_REFRESH_MS=120000;
+function load(isPoll){
+  if(useDemo){state=state?simulate(state):demoData();render(state);return;}
+  const since=(isPoll===true&&lastVer&&Date.now()-lastFullAt<FULL_REFRESH_MS)?lastVer:'';
+  google.script.run
+    .withSuccessHandler(d=>{
+      if(!d)return;
+      if(d.unchanged){lastUpdate=Date.now();return;}
+      if(d.version){lastVer=d.version;lastFullAt=Date.now();}
+      state=d;render(d);
+    })
+    .withFailureHandler(e=>{console.error(e);$('ago').textContent='mất kết nối, thử lại…';})
+    [BACKEND_FN](DEPT,since);
+}
+// Màn hình bị ẩn (chuyển tab/tắt màn hình) thì không gọi máy chủ; hiện lại thì làm mới ngay.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(true);});
+function applyDept(dept){
+  DEPT=DEPT_TITLE[dept]!==undefined?dept:'';
+  $('pageTitle').textContent=DEPT_TITLE[DEPT]+' · THEO DÕI REAL-TIME';
+  $('lbl-washing').textContent=PROC_LABEL[DEPT];
+  if(charts.chLine)charts.chLine.setOption({series:[{},{name:PROC_LABEL[DEPT]}]});
+}
+function agoText(s){return s<60?s+' giây':s<3600?Math.floor(s/60)+' phút':Math.floor(s/3600)+' tiếng '+Math.floor(s%3600/60)+' phút';}
+function tick(){
+  const n=new Date();
+  $('clock').textContent=`${pad(n.getHours())}:${pad(n.getMinutes())}:${pad(n.getSeconds())}`;
+  $('date').textContent=n.toLocaleDateString('vi-VN',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'});
+  if(lastUpdate){
+    const s=Math.floor((Date.now()-lastUpdate)/1000);
+    $('ago').textContent=s<3?'vừa cập nhật':`cập nhật ${agoText(s)} trước`;
+    $('ringFg').style.strokeDashoffset=(88*Math.min(1,s/REFRESH_SEC)).toFixed(1);
+  }
+}
+initCharts(); tick();
+setInterval(tick,1000);
+if(!useDemo&&google.script.url){
+  google.script.url.getLocation(loc=>{applyDept((loc.parameter||{}).dept||'');load();});
+}else{applyDept('');load();}
+setInterval(()=>{if(!document.hidden)load(true);},(useDemo?6:REFRESH_SEC)*1000);
+</script>
+</body>
+</html>

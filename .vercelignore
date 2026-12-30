@@ -1,0 +1,5 @@
+test/
+backups/
+scripts/
+db/
+.env.local

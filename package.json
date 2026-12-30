@@ -1,0 +1,26 @@
+{
+  "name": "bao-cao-tay-ban",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Báo Cáo Tẩy Bẩn — bản Vercel + Supabase (chạy chung code .gs với bản Google Apps Script)",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "dev": "node scripts/dev.js",
+    "test": "node test/e2e_test.js",
+    "setup-db": "node scripts/import.js --schema",
+    "import": "node scripts/import.js",
+    "backup": "node scripts/backup.js"
+  },
+  "dependencies": {
+    "pdfmake": "^0.2.23",
+    "postgres": "^3.4.10",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1",
+    "playwright-core": "^1.65.2"
+  }
+}

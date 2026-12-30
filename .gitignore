@@ -1,0 +1,7 @@
+node_modules/
+.vercel
+.env*
+!.env.example
+backups/
+*.log
+GUI_IT_MO_CONG.txt
